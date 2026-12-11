@@ -121,6 +121,8 @@ textarea{min-height:140px;resize:vertical;line-height:1.6}
 .ev.over{background:var(--warn);color:#fff}.ev.today{background:#c9852c;color:#fff}.ev.done{text-decoration:line-through;opacity:.6}
 .more{font-size:12px;color:var(--sub)}
 @media(max-width:600px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.dy{min-height:58px;padding:4px}.ev{font-size:0;height:6px;padding:0}.more{font-size:10px}}
+.foot{border-top:1px solid var(--line);padding:18px max(5vw,16px) 40px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;font-size:14px;color:var(--sub)}
+.foot p{margin:0;max-width:720px}.foot .fa{display:flex;gap:8px;flex-wrap:wrap}
 @media(prefers-reduced-motion:reduce){.toast{transition:none}}
 @media(max-width:600px){.res .item{grid-template-columns:1fr}.res .kind{padding:0}.sbox input{height:50px;font-size:16px}}
 </style>
@@ -146,6 +148,10 @@ textarea{min-height:140px;resize:vertical;line-height:1.6}
 <dialog id="dv"></dialog>
 <dialog id="de"></dialog>
 <dialog id="lb"><img alt="확대 이미지"><button class="x" aria-label="닫기">×</button></dialog>
+<footer class="foot" id="foot" hidden>
+  <p>데이터는 <b>이 PC의 이 브라우저</b>에만 저장돼요. 브라우저의 사이트 데이터를 지우면 사라지니 가끔 백업해 두세요. <span id="lastBk"></span></p>
+  <div class="fa"><button class="btn" id="bkOut" type="button">백업 내보내기</button><button class="btn" id="bkIn" type="button">백업 가져오기</button><input type="file" id="bkFile" accept=".json,application/json" hidden></div>
+</footer>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
@@ -458,7 +464,7 @@ async function save(){
   const ref=draft.id?coll(k).doc(draft.id):coll(k).doc();
   $('#saveBtn').disabled=true;
   try{await ref.set(body);$('#de').close();toast('저장했어요');draft=null;setTimeout(()=>openView(k,ref.id),50)}
-  catch(e){$('#saveBtn').disabled=false;if(e&&e.code==='invalid_argument'&&JSON.stringify(body).length>250000)toast('이미지가 너무 커서 저장하지 못했어요. 이미지 수를 줄여주세요');else if(e&&e.code==='invalid_argument'){S.dbState='ro';toast('저장 권한이 없어요')}else toast('저장하지 못했어요. 잠시 후 다시 시도해 주세요')}
+  catch(e){$('#saveBtn').disabled=false;if(S.local)toast('저장하지 못했어요. 브라우저 저장 공간이 부족할 수 있어요');else if(e&&e.code==='invalid_argument'&&JSON.stringify(body).length>250000)toast('이미지가 너무 커서 저장하지 못했어요. 이미지 수를 줄여주세요');else if(e&&e.code==='invalid_argument'){S.dbState='ro';toast('저장 권한이 없어요')}else toast('저장하지 못했어요. 잠시 후 다시 시도해 주세요')}
 }
 async function patchCur(data,msg){
   if(!cur||!S.db)return;const x=find(cur.k,cur.id);if(!x)return;
@@ -524,12 +530,57 @@ document.addEventListener('drop',e=>{if(dz(e)&&draft&&draft.k!=='c'&&draft.k!=='
 document.addEventListener('keydown',e=>{if(e.key==='/'&&!e.target.matches('input,textarea')&&!document.querySelector('dialog[open]')){e.preventDefault();$('#q').focus()}});
 $('#de').addEventListener('close',()=>{draft=null});
 
+/* ---------- 로그인 없이 쓰는 브라우저 저장소 (IndexedDB) ---------- */
+const COLS=['handovers','terms','contacts','tasks'];
+const LDB=(()=>{
+  let idb=null,mem={};const subs={};
+  const op=()=>new Promise(res=>{try{const r=indexedDB.open('work-supporter',1);r.onupgradeneeded=()=>r.result.createObjectStore('docs');r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(_){res(null)}});
+  const ready=(async()=>{
+    idb=await op();
+    if(idb){await new Promise(res=>{try{const rq=idb.transaction('docs').objectStore('docs').openCursor();rq.onsuccess=()=>{const c=rq.result;if(c){const k=String(c.key),i=k.indexOf('/');(mem[k.slice(0,i)]=mem[k.slice(0,i)]||{})[k.slice(i+1)]=c.value;c.continue()}else res()};rq.onerror=()=>res()}catch(_){res()}})}
+    else{try{mem=JSON.parse(localStorage.getItem('work-supporter')||'{}')||{}}catch(_){mem={}}}
+    try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(_){}
+  })();
+  const persist=(col,id,val)=>new Promise((res,rej)=>{
+    if(idb){try{const tx=idb.transaction('docs','readwrite'),st=tx.objectStore('docs');val===undefined?st.delete(col+'/'+id):st.put(val,col+'/'+id);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error)}catch(e){rej(e)}}
+    else{try{localStorage.setItem('work-supporter',JSON.stringify(mem));res()}catch(e){rej(e)}}
+  });
+  const snap=col=>({docs:Object.entries(mem[col]||{}).map(([id,d])=>({id,exists:true,data:()=>d})),metadata:{fromCache:false,hasPendingWrites:false}});
+  const emit=col=>(subs[col]||[]).forEach(cb=>{try{cb(snap(col))}catch(e){console.error(e)}});
+  const rid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+  return{ready,all:()=>mem,
+    collection(col){return{
+      doc(id){id=id||rid();return{id,
+        async set(d){await ready;const v=JSON.parse(JSON.stringify(d)),old=(mem[col]||{})[id];(mem[col]=mem[col]||{})[id]=v;try{await persist(col,id,v)}catch(e){if(old===undefined)delete mem[col][id];else mem[col][id]=old;throw e}emit(col)},
+        async delete(){await ready;if(mem[col])delete mem[col][id];await persist(col,id,undefined);emit(col)}}},
+      onSnapshot(cb){(subs[col]=subs[col]||[]).push(cb);ready.then(()=>cb(snap(col)));return()=>{subs[col]=subs[col].filter(f=>f!==cb)}}}}};
+})();
+function showLastBk(){try{const v=localStorage.getItem('ws-lastBackup');$('#lastBk').textContent=v?'마지막 백업: '+fmtT(+v):'아직 백업한 적이 없어요.'}catch(_){}}
+$('#bkOut').addEventListener('click',()=>{
+  const all=LDB.all(),data={};COLS.forEach(c=>data[c]=all[c]||{});
+  const blob=new Blob([JSON.stringify({app:'work-supporter',version:1,exportedAt:new Date().toISOString(),data},null,1)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='업무서포터_백업_'+today()+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  try{localStorage.setItem('ws-lastBackup',String(Date.now()))}catch(_){}showLastBk();toast('백업 파일을 내려받았어요');
+});
+$('#bkIn').addEventListener('click',()=>$('#bkFile').click());
+$('#bkFile').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{
+    const j=JSON.parse(await f.text());const data=j&&j.data;if(!data||typeof data!=='object')throw 0;
+    let n=0;for(const c of COLS){const docs=data[c];if(!docs||typeof docs!=='object')continue;
+      for(const [id,d] of Object.entries(docs)){if(!/^[\w.~:@+-]{1,200}$/.test(id)||!d||typeof d!=='object')continue;await LDB.collection(c).doc(id).set(d);n++}}
+    toast('백업에서 '+n+'건을 가져왔어요 (같은 항목은 덮어씀)');
+  }catch(_){toast('백업 파일을 읽지 못했어요. 업무 서포터에서 내보낸 .json 파일인지 확인해 주세요')}
+});
+
 /* ---------- 저장소 연결 ---------- */
 render();
 (async()=>{
   const timer=setTimeout(()=>{if(S.dbState==='wait'){S.dbState='slow';render()}},10000);
-  let db=null;try{db=await window.claude?.use('db')}catch(_){}
-  try{S.assets=await window.claude?.use('assets')}catch(_){S.assets=null}
+  let db=null;
+  if(!window.claude||typeof window.claude.use!=='function'){db=LDB;S.local=true;S.assets=null;$('#foot').hidden=false;showLastBk()}
+  else{try{db=await window.claude.use('db')}catch(_){}
+  try{S.assets=await window.claude.use('assets')}catch(_){S.assets=null}}
   if(!db){clearTimeout(timer);S.dbState='none';S.loadedH=S.loadedT=S.loadedC=S.loadedK=true;render();return}
   S.db=db;
   const sub=(name,key,flag)=>db.collection(name).onSnapshot(snap=>{
